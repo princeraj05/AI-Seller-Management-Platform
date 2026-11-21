@@ -20,7 +20,9 @@ export const CategoryUncertaintyStatusEnum = z.enum([
 
 export const EvidenceSourceEnum = z.enum([
   'vision_model',
+  'gemini_vision',
   'ocr',
+  'paddle_ocr',
   'image_processing',
   'combined',
   'inferred',

@@ -203,19 +203,86 @@ export const createProductService = async (tenant, productData) => {
           job = await AIJob.findById(rawJobId);
         }
         if (!job) {
-          job = await AIJob.findOne({ 'input.result_id': String(rawJobId) });
+          const normalizedReqStoreId = storeId && String(storeId).trim() ? String(storeId).trim() : null;
+          const storeFilter = normalizedReqStoreId ? normalizedReqStoreId : null;
+
+          // Prefer latest completed job matching authenticated seller and store
+          job = await AIJob.findOne({
+            'input.result_id': String(rawJobId),
+            sellerId: String(sellerId),
+            storeId: storeFilter,
+            status: 'completed',
+          }).sort({ createdAt: -1, _id: -1 });
+
+          // If no completed job, find latest job matching seller and store (preserves processing/failed status rejection)
+          if (!job) {
+            job = await AIJob.findOne({
+              'input.result_id': String(rawJobId),
+              sellerId: String(sellerId),
+              storeId: storeFilter,
+            }).sort({ createdAt: -1, _id: -1 });
+          }
+
+          // If no job for this store, find latest job matching seller (to surface storeId mismatch rejection)
+          if (!job) {
+            job = await AIJob.findOne({
+              'input.result_id': String(rawJobId),
+              sellerId: String(sellerId),
+            }).sort({ createdAt: -1, _id: -1 });
+          }
+
+          // If no job for this seller, find latest job overall (to surface seller mismatch rejection)
+          if (!job) {
+            job = await AIJob.findOne({
+              'input.result_id': String(rawJobId),
+            }).sort({ createdAt: -1, _id: -1 });
+          }
         }
       } catch (dbErr) {
         console.warn('DB AIJob lookup failed/bypassed:', dbErr.message);
       }
 
       if (!job && !isProductionEnv()) {
-        // Check in-memory store fallback (allowed only outside production)
+        // Direct key lookup in fallback map
         job = inMemoryAIJobsMap.get(String(rawJobId));
         if (!job) {
-          job = Array.from(inMemoryAIJobsMap.values()).find(
-            (j) => j?.input?.result_id === String(rawJobId) || String(j?._id) === String(rawJobId)
-          );
+          const normalizedReqStoreId = storeId && String(storeId).trim() ? String(storeId).trim() : null;
+          const candidates = Array.from(new Set(Array.from(inMemoryAIJobsMap.values())))
+            .filter((j) => j?.input?.result_id === String(rawJobId) || String(j?._id) === String(rawJobId))
+            .sort((a, b) => {
+              const diff = new Date(b.createdAt || 0) - new Date(a.createdAt || 0);
+              if (diff !== 0) return diff;
+              return String(b._id || '').localeCompare(String(a._id || ''));
+            });
+
+          if (candidates.length > 0) {
+            // 1. Prefer completed job matching authenticated seller and store
+            job = candidates.find(
+              (j) =>
+                String(j.sellerId) === String(sellerId) &&
+                (j.storeId && String(j.storeId).trim() ? String(j.storeId).trim() : null) === normalizedReqStoreId &&
+                j.status === 'completed'
+            );
+
+            // 2. If no completed job, find latest job matching seller and store
+            if (!job) {
+              job = candidates.find(
+                (j) =>
+                  String(j.sellerId) === String(sellerId) &&
+                  (j.storeId && String(j.storeId).trim() ? String(j.storeId).trim() : null) === normalizedReqStoreId
+              );
+            }
+
+            // 3. If no job for this store, find latest job matching seller (to surface store mismatch)
+            if (!job) {
+              job = candidates.find((j) => String(j.sellerId) === String(sellerId));
+            }
+
+            // 4. If no job for this seller, pick latest matching candidate (to surface seller mismatch)
+            if (!job) {
+              job = candidates[0];
+            }
+          }
         }
       }
 

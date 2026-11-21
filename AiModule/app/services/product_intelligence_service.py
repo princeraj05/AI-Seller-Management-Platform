@@ -176,7 +176,10 @@ class ProductIntelligenceService:
             if not value or str(value).strip().lower() in ("unknown", "none", "n/a", "[]"):
                 return
             val_str = ", ".join(value) if isinstance(value, list) else str(value).strip()
+            if len(val_str) > 500:
+                val_str = val_str[:497] + "..."
             conf, status = evaluate_confidence(name, val_str, source)
+            bounded_notes = (notes[:497] + "...") if notes and len(notes) > 500 else notes
             attributes.append(
                 ExtractedAttribute(
                     name=name,
@@ -184,7 +187,7 @@ class ProductIntelligenceService:
                     confidence=conf,
                     evidence_source=source.value,
                     uncertainty_status=status.value,
-                    notes=notes,
+                    notes=bounded_notes,
                 )
             )
 
@@ -210,11 +213,14 @@ class ProductIntelligenceService:
 
         # 5. Visible Text from OCR (if found)
         if ocr_result.status == "success" and ocr_result.extracted_text:
-            conf, status = evaluate_confidence("visible_label_text", ocr_result.extracted_text, EvidenceSource.PADDLE_OCR)
+            ocr_text = ocr_result.extracted_text.strip()
+            if len(ocr_text) > 500:
+                ocr_text = ocr_text[:497] + "..."
+            conf, status = evaluate_confidence("visible_label_text", ocr_text, EvidenceSource.PADDLE_OCR)
             attributes.append(
                 ExtractedAttribute(
                     name="visible_label_text",
-                    value=ocr_result.extracted_text,
+                    value=ocr_text,
                     confidence=conf,
                     evidence_source=EvidenceSource.PADDLE_OCR.value,
                     uncertainty_status=status.value,

@@ -1211,6 +1211,63 @@ export const getAmazonReturnsStatus = async (req, res) => {
  */
 
 /**
+ * Safe, tenant-scoped MongoDB query helper for storeId (Phase 03.5.2a)
+ * Handles both String and BSON ObjectId representations (Mixed schema compatibility).
+ * - For store-less tenant (null, undefined, or empty string):
+ *   matches records where storeId is null, missing ($exists: false), or empty string.
+ * - For store-bound tenant:
+ *   matches string representation and BSON ObjectId representation (if string is a valid 24-hex ObjectId).
+ *   Never converts arbitrary non-ObjectId strings to ObjectIds.
+ *   Uses $in within the storeId condition.
+ */
+export const buildStoreQueryFilter = (rawStoreId) => {
+  const storeIdStr = rawStoreId !== null && rawStoreId !== undefined ? rawStoreId.toString().trim() : '';
+
+  if (!storeIdStr) {
+    return {
+      $or: [
+        { storeId: null },
+        { storeId: { $exists: false } },
+        { storeId: '' },
+      ],
+    };
+  }
+
+  // If valid 24-hex ObjectId string, match both string and BSON ObjectId
+  if (mongoose.Types.ObjectId.isValid(storeIdStr) && /^[0-9a-fA-F]{24}$/.test(storeIdStr)) {
+    return {
+      storeId: {
+        $in: [storeIdStr, new mongoose.Types.ObjectId(storeIdStr)],
+      },
+    };
+  }
+
+  // Arbitrary non-ObjectId string (e.g. 'store-alpha')
+  return {
+    storeId: storeIdStr,
+  };
+};
+
+/**
+ * Symmetric in-memory store matching helper (Phase 03.5.2a)
+ * Symmetrically compares candidate storeId against target storeId across String and ObjectId formats.
+ * - If target is store-less (null, undefined, empty string):
+ *   candidate must also be null, undefined, or empty string.
+ * - If target is store-bound:
+ *   candidate's string representation must match target's string representation.
+ */
+export const matchStoreIdInMemory = (candidateStoreId, targetStoreId) => {
+  const targetStr = targetStoreId !== null && targetStoreId !== undefined ? targetStoreId.toString().trim() : '';
+  const candStr = candidateStoreId !== null && candidateStoreId !== undefined ? candidateStoreId.toString().trim() : '';
+
+  if (!targetStr) {
+    return !candStr;
+  }
+
+  return candStr === targetStr;
+};
+
+/**
  * Helper to determine whether a product is eligible for marketplace publishing
  * - Rejects Draft and Archived products
  * - AI products require verified seller approval (aiApproved === true)
@@ -1306,17 +1363,12 @@ export const getEligibleCatalogueProducts = async (req, res) => {
       ],
     };
 
-    if (storeId) {
-      query.storeId = storeId.toString();
-    } else {
+    const storeFilter = buildStoreQueryFilter(storeId);
+    if (storeFilter.$or) {
       query.$and = query.$and || [];
-      query.$and.push({
-        $or: [
-          { storeId: null },
-          { storeId: { $exists: false } },
-          { storeId: '' },
-        ],
-      });
+      query.$and.push({ $or: storeFilter.$or });
+    } else {
+      Object.assign(query, storeFilter);
     }
 
     if (q && q.trim()) {
@@ -1349,9 +1401,7 @@ export const getEligibleCatalogueProducts = async (req, res) => {
       // Non-production test/development fallback
       const memList = Array.from(inMemoryProductsMap.values()).filter((p) => {
         const matchesSeller = String(p.sellerId || p.seller) === String(sellerId);
-        const prodStore = p.storeId ? String(p.storeId) : null;
-        const reqStore = storeId ? String(storeId) : null;
-        const matchesStore = prodStore === reqStore;
+        const matchesStore = matchStoreIdInMemory(p.storeId, storeId);
         const matchesApproval = isProductEligibleForPublishing(p);
         let matchesQuery = true;
         if (q && q.trim()) {
@@ -1500,12 +1550,11 @@ export const validateAmazonListing = async (req, res) => {
     }
     const cleanProductType = productType.trim().toUpperCase();
 
-    const productQuery = { _id: productId, sellerId };
-    if (storeId) {
-      productQuery.storeId = storeId;
-    } else {
-      productQuery.$or = [{ storeId: null }, { storeId: { $exists: false } }, { storeId: '' }];
-    }
+    const productQuery = {
+      _id: productId,
+      sellerId,
+      ...buildStoreQueryFilter(storeId),
+    };
 
     let product = null;
     try {
@@ -1514,12 +1563,13 @@ export const validateAmazonListing = async (req, res) => {
       // fallback in non-production
     }
 
-    if (!product && !isProductionEnv() && inMemoryProductsMap.has(String(productId))) {
-      const candidate = inMemoryProductsMap.get(String(productId));
-      const matchesSeller = !sellerId || String(candidate?.sellerId || candidate?.seller) === String(sellerId);
-      const candStore = candidate?.storeId ? String(candidate.storeId) : null;
-      if (matchesSeller && candStore === storeId) {
-        product = candidate;
+    if (!product && !isProductionEnv()) {
+      const p =
+        inMemoryProductsMap.get(productId) ||
+        inMemoryProductsMap.get(String(productId)) ||
+        Array.from(inMemoryProductsMap.values()).find((item) => String(item._id || item.id) === String(productId));
+      if (p && String(p.sellerId || p.seller) === String(sellerId) && matchStoreIdInMemory(p.storeId, storeId)) {
+        product = p;
       }
     }
 
@@ -1687,18 +1737,24 @@ export const createOrUpdateAmazonListingSubmission = async (req, res) => {
     }
     const cleanProductType = productType.trim().toUpperCase();
 
-    const productQuery = { _id: productId, sellerId };
-    if (storeId) {
-      productQuery.storeId = storeId;
-    } else {
-      productQuery.$or = [{ storeId: null }, { storeId: { $exists: false } }, { storeId: '' }];
-    }
+    const productQuery = {
+      _id: productId,
+      sellerId,
+      ...buildStoreQueryFilter(storeId),
+    };
 
     let product = null;
     try {
       product = await Product.findOne(productQuery).lean();
     } catch (e) {
       // fallback
+    }
+
+    if (!product && !isProductionEnv()) {
+      const p = inMemoryProductsMap.get(productId) || Array.from(inMemoryProductsMap.values()).find((item) => String(item._id || item.id) === String(productId));
+      if (p && String(p.sellerId || p.seller) === String(sellerId) && matchStoreIdInMemory(p.storeId, storeId)) {
+        product = p;
+      }
     }
 
     if (!product) {
@@ -1770,29 +1826,115 @@ export const createOrUpdateAmazonListingSubmission = async (req, res) => {
     };
 
     let doc = null;
+    const filter = {
+      sellerId: sellerId.toString(),
+      marketplaceId,
+      sellerSku: cleanSku,
+      environment: 'sandbox',
+      ...buildStoreQueryFilter(storeId),
+    };
+
     try {
-      const filter = {
-        sellerId: sellerId.toString(),
-        marketplaceId,
-        sellerSku: cleanSku,
-        environment: 'sandbox',
-      };
-      if (storeId) {
-        filter.storeId = storeId.toString();
-      }
       doc = await MarketplaceListingSubmission.findOneAndUpdate(
         filter,
         { $set: submissionData },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
     } catch (dbErr) {
-      if (isProductionEnv()) {
-        return errorResponse(res, 503, 'Service Unavailable: Unable to persist listing submission in MongoDB.');
+      // 1. Detect MongoDB duplicate-key errors (code 11000) for concurrent upsert race recovery
+      const isDuplicateKey = dbErr.code === 11000 || (dbErr.name === 'MongoServerError' && dbErr.code === 11000);
+      if (isDuplicateKey) {
+        try {
+          // Exactly one bounded retry to update the document that won the concurrent insert race
+          const recovered = await MarketplaceListingSubmission.findOneAndUpdate(
+            filter,
+            { $set: submissionData },
+            { new: true }
+          );
+          if (recovered) {
+            doc = recovered;
+          } else {
+            // Document not found on retry: race could not be safely confirmed/recovered
+            if (isProductionEnv()) {
+              return errorResponse(
+                res,
+                503,
+                'Marketplace submission persistence is temporarily unavailable.',
+                null,
+                'DATABASE_UNAVAILABLE'
+              );
+            }
+            return errorResponse(
+              res,
+              409,
+              'Failed to recover duplicate-key collision in database.',
+              null,
+              'DUPLICATE_KEY_RECOVERY_FAILED'
+            );
+          }
+        } catch (retryErr) {
+          if (isProductionEnv()) {
+            return errorResponse(
+              res,
+              503,
+              'Marketplace submission persistence is temporarily unavailable.',
+              null,
+              'DATABASE_UNAVAILABLE'
+            );
+          }
+          console.error('E11000 Retry Error:', retryErr);
+          return errorResponse(
+            res,
+            500,
+            retryErr.message || 'Database error during duplicate-key retry',
+            null,
+            'DATABASE_RETRY_ERROR'
+          );
+        }
       }
-      // Memory map fallback (non-production only)
-      const id = `sub_${Date.now()}`;
-      doc = { _id: id, id, ...submissionData, createdAt: new Date(), updatedAt: new Date() };
-      inMemorySubmissionsMap.set(id, doc);
+
+      // 2. Production database-failure guard: connection errors, timeouts, or unrecovered errors return HTTP 503
+      if (!doc) {
+        if (isProductionEnv()) {
+          return errorResponse(
+            res,
+            503,
+            'Marketplace submission persistence is temporarily unavailable.',
+            null,
+            'DATABASE_UNAVAILABLE'
+          );
+        }
+
+        // Non-production development/testing in-memory fallback
+        let existingKey = null;
+        for (const [key, item] of inMemorySubmissionsMap.entries()) {
+          if (
+            String(item.sellerId || item.tenantId) === sellerId &&
+            item.marketplaceId === marketplaceId &&
+            item.sellerSku === cleanSku &&
+            item.environment === 'sandbox' &&
+            matchStoreIdInMemory(item.storeId, storeId)
+          ) {
+            existingKey = key;
+            break;
+          }
+        }
+        if (existingKey) {
+          const existing = inMemorySubmissionsMap.get(existingKey);
+          doc = {
+            ...existing,
+            ...submissionData,
+            _id: existing._id,
+            id: existing.id || existing._id,
+            updatedAt: new Date(),
+          };
+          inMemorySubmissionsMap.set(existingKey, doc);
+        } else {
+          const id = `sub_${Date.now()}`;
+          doc = { _id: id, id, ...submissionData, createdAt: new Date(), updatedAt: new Date() };
+          inMemorySubmissionsMap.set(id, doc);
+        }
+      }
     }
 
     if (!isProductionEnv() && doc && doc._id) {
@@ -1859,12 +2001,10 @@ export const getAmazonListingSubmissions = async (req, res) => {
     const limitNum = Math.min(Math.max(Number(limit) || 20, 1), 100);
     const skip = (pageNum - 1) * limitNum;
 
-    const query = { sellerId: sellerId.toString() };
-    if (storeId) {
-      query.storeId = storeId;
-    } else {
-      query.$or = [{ storeId: null }, { storeId: { $exists: false } }, { storeId: '' }];
-    }
+    const query = {
+      sellerId: sellerId.toString(),
+      ...buildStoreQueryFilter(storeId),
+    };
     if (status && status !== 'All') {
       query.status = status.toUpperCase();
     }
@@ -1893,8 +2033,7 @@ export const getAmazonListingSubmissions = async (req, res) => {
       // Memory fallback with strict seller AND symmetric store matching
       submissions = Array.from(inMemorySubmissionsMap.values()).filter((s) => {
         const matchesSeller = s.sellerId?.toString() === sellerId;
-        const sStore = s.storeId ? s.storeId.toString() : null;
-        const matchesStore = sStore === storeId;
+        const matchesStore = matchStoreIdInMemory(s.storeId, storeId);
         const matchesStatus = !query.status || s.status === query.status;
         return matchesSeller && matchesStore && matchesStatus;
       });
@@ -1929,12 +2068,8 @@ export const getAmazonListingSubmissionById = async (req, res) => {
     const query = {
       _id: id,
       sellerId: sellerId.toString(),
+      ...buildStoreQueryFilter(storeId),
     };
-    if (storeId) {
-      query.storeId = storeId;
-    } else {
-      query.$or = [{ storeId: null }, { storeId: { $exists: false } }, { storeId: '' }];
-    }
 
     let submission = null;
     try {
@@ -1960,8 +2095,7 @@ export const getAmazonListingSubmissionById = async (req, res) => {
     // Enforce tenant and symmetric store isolation on in-memory object
     if (submission) {
       const matchesSeller = submission.sellerId?.toString() === sellerId;
-      const subStore = submission.storeId ? submission.storeId.toString() : null;
-      const matchesStore = subStore === storeId;
+      const matchesStore = matchStoreIdInMemory(submission.storeId, storeId);
       if (!matchesSeller || !matchesStore) {
         submission = null;
       }
@@ -2024,9 +2158,7 @@ export const getMarketplaceListingStatusSummary = async (req, res) => {
     const uniqueIds = Array.from(new Set(idList));
 
     // Symmetric store matching filter
-    const storeFilter = storeId
-      ? { storeId }
-      : { $or: [{ storeId: null }, { storeId: { $exists: false } }, { storeId: '' }] };
+    const storeFilter = buildStoreQueryFilter(storeId);
 
     // Query authoritative products for the authenticated seller & store
     let products = [];
@@ -2053,13 +2185,19 @@ export const getMarketplaceListingStatusSummary = async (req, res) => {
         const pId = p._id ? String(p._id) : (p.id ? String(p.id) : '');
         const matchesId = uniqueIds.includes(pId);
         const matchesSeller = String(p.sellerId || p.seller) === sellerId;
-        const pStore = p.storeId ? String(p.storeId) : null;
-        const matchesStore = pStore === storeId;
+        const matchesStore = matchStoreIdInMemory(p.storeId, storeId);
         return matchesId && matchesSeller && matchesStore;
       });
     }
 
     const authorizedProductIds = products.map((p) => String(p._id || p.id));
+    const authorizedProductQueryIds = [...authorizedProductIds];
+    authorizedProductIds.forEach((pid) => {
+      if (mongoose.Types.ObjectId.isValid(pid)) {
+        authorizedProductQueryIds.push(new mongoose.Types.ObjectId(pid));
+      }
+    });
+
     const productsById = new Map();
     products.forEach((p) => {
       const pid = String(p._id || p.id);
@@ -2071,7 +2209,7 @@ export const getMarketplaceListingStatusSummary = async (req, res) => {
     try {
       submissions = await MarketplaceListingSubmission.find({
         sellerId,
-        productId: { $in: authorizedProductIds },
+        productId: { $in: authorizedProductQueryIds },
         ...storeFilter,
       })
         .sort({ updatedAt: -1, _id: -1 })
@@ -2089,8 +2227,7 @@ export const getMarketplaceListingStatusSummary = async (req, res) => {
       submissions = Array.from(inMemorySubmissionsMap.values())
         .filter((s) => {
           const matchesSeller = s.sellerId?.toString() === sellerId;
-          const sStore = s.storeId ? String(s.storeId) : null;
-          const matchesStore = sStore === storeId;
+          const matchesStore = matchStoreIdInMemory(s.storeId, storeId);
           const matchesProd = authorizedProductIds.includes(String(s.productId));
           return matchesSeller && matchesStore && matchesProd;
         })

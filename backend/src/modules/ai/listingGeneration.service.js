@@ -447,7 +447,12 @@ async function callOpenAiProvider({ promptData, apiKey, timeoutMs, model = 'gpt-
 /**
  * Executes an HTTP POST request to Gemini GenerateContent API with AbortController timeout.
  */
-async function callGeminiProvider({ promptData, apiKey, timeoutMs, model = 'gemini-1.5-flash' }) {
+async function callGeminiProvider({
+  promptData,
+  apiKey,
+  timeoutMs,
+  model = config.ai?.geminiModel || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
+}) {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
 
@@ -686,6 +691,7 @@ export async function orchestrateListingGeneration(tenant, requestBody, options 
             promptData,
             apiKey: geminiKey,
             timeoutMs: providerTimeout,
+            model: config.ai?.geminiModel || process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
           });
         }
 
@@ -754,6 +760,7 @@ export async function orchestrateListingGeneration(tenant, requestBody, options 
 
   // 10. Update AIJob status: completed
   const serverMetadata = {
+    job_id: aiJobRecord?._id ? String(aiJobRecord._id) : undefined,
     generated_at: new Date().toISOString(),
     ai_provider: usedProvider,
     is_fallback: isFallback,

@@ -37,7 +37,9 @@ export const SellerCorrectionsSchema = z.object({
  */
 export const EffectiveEvidenceSourceEnum = z.enum([
   'vision_model',
+  'gemini_vision',
   'ocr',
+  'paddle_ocr',
   'image_processing',
   'combined',
   'inferred',

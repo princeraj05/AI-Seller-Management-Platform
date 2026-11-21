@@ -25,8 +25,14 @@ import {
   buildGroundedFallbackListing,
   ListingOrchestrationError,
 } from '../src/modules/ai/listingGeneration.service.js';
+import {
+  EffectiveEvidenceSourceEnum,
+  resolveEffectiveAttributes,
+} from '../src/modules/ai/visionDataContract.schema.js';
+import { MarketplaceNeutralListingSchema } from '../src/modules/ai/listingValidator.schema.js';
 import { generateListingDraft } from '../src/modules/ai/listing.controller.js';
 import { AIJob } from '../src/modules/ai/ai.model.js';
+import { config } from '../src/config/env.js';
 
 let passed = 0;
 let failed = 0;
@@ -533,17 +539,38 @@ async function runTestSuite() {
   });
 
   await runTest('16. Missing API keys engages safe grounded fallback directly', async () => {
-    const visionData = createMockVisionData();
-    const tokenInfo = createVisionProvenanceToken({
-      visionData,
-      sellerId: tenantA.sellerId,
-      storeId: tenantA.storeId,
-    });
+    const origOpenAiKey = process.env.OPENAI_API_KEY;
+    const origGeminiKey = process.env.GEMINI_API_KEY;
+    const origConfigOpenAi = config.ai?.openaiApiKey;
+    const origConfigGemini = config.ai?.geminiApiKey;
 
-    // With no mockProviderFn and no API keys configured in test environment
-    const res = await orchestrateListingGeneration(tenantA, { vision_token: tokenInfo.visionToken });
-    assert(res.listing);
-    assert.strictEqual(res.metadata.is_fallback, true);
+    process.env.OPENAI_API_KEY = '';
+    process.env.GEMINI_API_KEY = '';
+    if (config.ai) {
+      config.ai.openaiApiKey = '';
+      config.ai.geminiApiKey = '';
+    }
+
+    try {
+      const visionData = createMockVisionData();
+      const tokenInfo = createVisionProvenanceToken({
+        visionData,
+        sellerId: tenantA.sellerId,
+        storeId: tenantA.storeId,
+      });
+
+      // With no mockProviderFn and no API keys configured in test environment
+      const res = await orchestrateListingGeneration(tenantA, { vision_token: tokenInfo.visionToken });
+      assert(res.listing);
+      assert.strictEqual(res.metadata.is_fallback, true);
+    } finally {
+      process.env.OPENAI_API_KEY = origOpenAiKey;
+      process.env.GEMINI_API_KEY = origGeminiKey;
+      if (config.ai) {
+        config.ai.openaiApiKey = origConfigOpenAi;
+        config.ai.geminiApiKey = origConfigGemini;
+      }
+    }
   });
 
   await runTest('17. Malformed JSON cleans markdown fences and parses valid JSON', async () => {
@@ -1408,6 +1435,226 @@ async function runTestSuite() {
       process.env.AI_PROVIDER = origProvider;
       process.env.OPENAI_API_KEY = origOpenAiKey;
       process.env.GEMINI_API_KEY = origGeminiKey;
+    }
+  });
+
+  // ----------------------------------------------------
+  // SECTION 8: Authentic Evidence Sources & Provider Failover (Phase 03.3.3 Fixes)
+  // ----------------------------------------------------
+  console.log('\n--- SECTION 8: Authentic Evidence Sources & Provider Failover ---');
+
+  await runTest('47. EffectiveEvidenceSourceEnum accepts all authentic sources including gemini_vision and paddle_ocr', async () => {
+    const authenticSources = [
+      'vision_model',
+      'gemini_vision',
+      'ocr',
+      'paddle_ocr',
+      'image_processing',
+      'combined',
+      'inferred',
+      'seller_input',
+    ];
+
+    for (const src of authenticSources) {
+      const parsed = EffectiveEvidenceSourceEnum.safeParse(src);
+      assert.strictEqual(parsed.success, true, `Must accept '${src}'`);
+      assert.strictEqual(parsed.data, src);
+    }
+  });
+
+  await runTest('48. EffectiveEvidenceSourceEnum strictly rejects arbitrary or unverified sources', async () => {
+    const invalidSources = ['unverified_model', 'gpt_vision', 'claude_vision', 'hacked', ''];
+    for (const src of invalidSources) {
+      const parsed = EffectiveEvidenceSourceEnum.safeParse(src);
+      assert.strictEqual(parsed.success, false, `Must reject '${src}'`);
+    }
+  });
+
+  await runTest('49. OpenAI 429 credit_balance_exhausted triggers deterministic Gemini fallback and succeeds', async () => {
+    const origProvider = process.env.AI_PROVIDER;
+    const origOpenAiKey = process.env.OPENAI_API_KEY;
+    const origGeminiKey = process.env.GEMINI_API_KEY;
+
+    process.env.AI_PROVIDER = 'openai';
+    process.env.OPENAI_API_KEY = 'sk-mock-depleted-key';
+    process.env.GEMINI_API_KEY = 'mock-gemini-key';
+
+    const providerCalls = [];
+    const visionData = createMockVisionData();
+    const tokenInfo = createVisionProvenanceToken({ visionData, sellerId: tenantA.sellerId, storeId: tenantA.storeId });
+
+    try {
+      const res = await orchestrateListingGeneration(
+        tenantA,
+        { vision_token: tokenInfo.visionToken },
+        {
+          deadlineMs: 10000,
+          mockProviderCall: async (provider) => {
+            providerCalls.push(provider);
+            if (provider === 'openai') {
+              throw new ListingOrchestrationError(
+                'OpenAI provider error: HTTP 429 - {"error":{"code":"credit_balance_exhausted","message":"You have no credits remaining."}}',
+                'OPENAI_API_ERROR',
+                400
+              );
+            }
+            if (provider === 'gemini') {
+              return JSON.stringify({
+                title: 'Handcrafted Wooden Jewelry Box with Brass Accents',
+                short_description: 'An intricately carved wooden jewelry box featuring floral patterns and a brass latch.',
+                description: 'Detailed description of handcrafted wooden jewelry box crafted by skilled artisans. Features authentic wooden grain and brass latch ornamentation.',
+                product_type: 'Jewelry Box',
+                category: { primary_category: 'Home & Living', subcategory: 'Jewelry Storage' },
+                brand: 'Royal Artisans',
+                attributes: [
+                  { name: 'primary_color', value: 'Brown', evidence_source: 'vision_model', uncertainty_status: 'confirmed_observation', provenance: 'vision_observation' },
+                  { name: 'material', value: 'Wood', evidence_source: 'vision_model', uncertainty_status: 'reasonable_inference', provenance: 'vision_inference' }
+                ],
+                bullet_points: [
+                  'Intricately hand-carved floral lid design',
+                  'Fitted with authentic brass latch hardware',
+                  'Verified through AI Studio visual analysis'
+                ],
+                search_keywords: ['jewelry box', 'wooden box', 'handcrafted', 'organizer'],
+                seo: { meta_title: 'Handcrafted Wooden Jewelry Box', meta_description: 'Discover handcrafted wooden jewelry boxes with brass latch.', slug: 'handcrafted-wooden-jewelry-box' },
+                fields_requiring_seller_confirmation: [],
+                validation_warnings: []
+              });
+            }
+          },
+        }
+      );
+
+      assert.deepStrictEqual(providerCalls, ['openai', 'gemini'], 'Must fail OpenAI and succeed on Gemini');
+      assert.strictEqual(res.metadata.ai_provider, 'gemini');
+      assert.strictEqual(res.metadata.is_fallback, false);
+      assert.ok(res.listing.title.includes('Wooden Jewelry Box'));
+    } finally {
+      process.env.AI_PROVIDER = origProvider;
+      process.env.OPENAI_API_KEY = origOpenAiKey;
+      process.env.GEMINI_API_KEY = origGeminiKey;
+    }
+  });
+
+  await runTest('50. OpenAI failure -> Gemini failure falls through cleanly to grounded fallback', async () => {
+    const origProvider = process.env.AI_PROVIDER;
+    const origOpenAiKey = process.env.OPENAI_API_KEY;
+    const origGeminiKey = process.env.GEMINI_API_KEY;
+
+    process.env.AI_PROVIDER = 'openai';
+    process.env.OPENAI_API_KEY = 'sk-mock-key';
+    process.env.GEMINI_API_KEY = 'mock-gemini-key';
+
+    const providerCalls = [];
+    const visionData = createMockVisionData();
+    const tokenInfo = createVisionProvenanceToken({ visionData, sellerId: tenantA.sellerId, storeId: tenantA.storeId });
+
+    try {
+      const res = await orchestrateListingGeneration(
+        tenantA,
+        { vision_token: tokenInfo.visionToken },
+        {
+          deadlineMs: 10000,
+          mockProviderCall: async (provider) => {
+            providerCalls.push(provider);
+            throw new Error(`${provider} service unavailable (HTTP 503)`);
+          },
+        }
+      );
+
+      assert.deepStrictEqual(providerCalls, ['openai', 'gemini']);
+      assert.strictEqual(res.metadata.ai_provider, 'fallback');
+      assert.strictEqual(res.metadata.is_fallback, true);
+      assert.ok(res.listing);
+      assert.ok(res.listing.title);
+    } finally {
+      process.env.AI_PROVIDER = origProvider;
+      process.env.OPENAI_API_KEY = origOpenAiKey;
+      process.env.GEMINI_API_KEY = origGeminiKey;
+    }
+  });
+
+  await runTest('51. Grounded fallback retains authentic provenance with gemini_vision, paddle_ocr, and seller_input', async () => {
+    const visionData = {
+      product_type: 'Tribal Wall Hanging',
+      visual_description: 'Five colorful tribal musicians playing instruments with hanging bells.',
+      multiple_products_detected: false,
+      category: {
+        primary_category: 'Home Décor',
+        subcategory: 'Wall Hangings',
+        confidence: 0.95,
+        uncertainty_status: 'confirmed_observation',
+        reasoning: 'Visual identification',
+        alternative_categories: [],
+      },
+      attributes: [
+        { name: 'primary_color', value: 'Multi-color', confidence: 0.92, evidence_source: 'gemini_vision', uncertainty_status: 'confirmed_observation' },
+        { name: 'visible_label_text', value: 'Handmade in India', confidence: 0.88, evidence_source: 'paddle_ocr', uncertainty_status: 'confirmed_observation' },
+      ],
+      ocr: { status: 'success', extracted_text: 'Handmade in India', segments: [], segment_count: 1 },
+      uncertainties: [],
+      image_metadata: { width: 800, height: 600, format: 'PNG', size_bytes: 50000, aspect_ratio: 1.33, has_exif: false, channels: 3 },
+    };
+
+    const tokenInfo = createVisionProvenanceToken({ visionData, sellerId: tenantA.sellerId, storeId: tenantA.storeId });
+    const sellerCorrections = {
+      preferred_title: 'Traditional Handcrafted Tribal Musician Wall Hanging',
+      corrected_material: 'Wrought Iron & Brass',
+    };
+
+    const res = await orchestrateListingGeneration(
+      tenantA,
+      {
+        vision_token: tokenInfo.visionToken,
+        seller_corrections: sellerCorrections,
+      },
+      {
+        mockProviderCall: async () => {
+          throw new Error('All AI providers simulated offline');
+        },
+      }
+    );
+
+    assert.strictEqual(res.metadata.is_fallback, true);
+    assert.strictEqual(res.metadata.ai_provider, 'fallback');
+
+    const attrMap = new Map(res.listing.attributes.map((a) => [a.name, a]));
+    assert.strictEqual(attrMap.get('primary_color')?.evidence_source, 'gemini_vision');
+    assert.strictEqual(attrMap.get('visible_label_text')?.evidence_source, 'paddle_ocr');
+    assert.strictEqual(attrMap.get('material')?.evidence_source, 'seller_input');
+    assert.strictEqual(attrMap.get('material')?.provenance, 'seller_provided');
+  });
+
+  await runTest('52. AIJob audit lifecycle accurately logs completion state and provider metadata', async () => {
+    let capturedUpdate = null;
+    const testFindByIdAndUpdate = async (id, update) => {
+      capturedUpdate = update;
+      return { _id: id, ...update };
+    };
+
+    const savedFn = AIJob.findByIdAndUpdate;
+    AIJob.findByIdAndUpdate = testFindByIdAndUpdate;
+
+    try {
+      const visionData = createMockVisionData();
+      const tokenInfo = createVisionProvenanceToken({ visionData, sellerId: tenantA.sellerId, storeId: tenantA.storeId });
+
+      await orchestrateListingGeneration(
+        tenantA,
+        { vision_token: tokenInfo.visionToken },
+        {
+          mockProviderCall: async () => {
+            throw new Error('Force fallback');
+          },
+        }
+      );
+
+      assert.ok(capturedUpdate);
+      assert.strictEqual(capturedUpdate.status, 'completed');
+      assert.strictEqual(capturedUpdate.output?.metadata?.is_fallback, true);
+      assert.strictEqual(capturedUpdate.output?.metadata?.ai_provider, 'fallback');
+    } finally {
+      AIJob.findByIdAndUpdate = savedFn;
     }
   });
 

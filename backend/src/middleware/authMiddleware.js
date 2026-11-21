@@ -15,21 +15,13 @@ export const authMiddleware = async (req, res, next) => {
     const authHeader = req.headers.authorization;
 
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized access. No token provided.',
-        code: 'NO_TOKEN',
-      });
+      return errorResponse(res, 401, 'Unauthorized access. No token provided.', null, 'NO_TOKEN');
     }
 
     const token = authHeader.split(' ')[1];
 
     if (!token) {
-      return res.status(401).json({
-        success: false,
-        message: 'Unauthorized access. Invalid token format.',
-        code: 'INVALID_TOKEN_FORMAT',
-      });
+      return errorResponse(res, 401, 'Unauthorized access. Invalid token format.', null, 'INVALID_TOKEN_FORMAT');
     }
 
     // 1. Try Firebase Admin ID Token verification if adminAuth is initialized
@@ -71,11 +63,7 @@ export const authMiddleware = async (req, res, next) => {
           }
 
           if (user && user.isActive === false) {
-            return res.status(403).json({
-              success: false,
-              message: 'Account is disabled. Please contact support.',
-              code: 'ACCOUNT_DISABLED',
-            });
+            return errorResponse(res, 403, 'Account is disabled. Please contact support.', null, 'ACCOUNT_DISABLED');
           }
 
           if (user) {
@@ -105,52 +93,28 @@ export const authMiddleware = async (req, res, next) => {
       decoded = verifyAccessToken(token);
     } catch (jwtErr) {
       if (jwtErr.name === 'TokenExpiredError') {
-        return res.status(401).json({
-          success: false,
-          message: 'Access token has expired',
-          code: 'TOKEN_EXPIRED',
-        });
+        return errorResponse(res, 401, 'Access token has expired', null, 'TOKEN_EXPIRED');
       }
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid or forged authentication token.',
-        code: 'INVALID_TOKEN',
-      });
+      return errorResponse(res, 401, 'Invalid or forged authentication token.', null, 'INVALID_TOKEN');
     }
 
     if (!decoded || decoded.type !== 'access') {
-      return res.status(401).json({
-        success: false,
-        message: 'Invalid token type. Access token expected.',
-        code: 'INVALID_TOKEN_TYPE',
-      });
+      return errorResponse(res, 401, 'Invalid token type. Access token expected.', null, 'INVALID_TOKEN_TYPE');
     }
 
     const user = await User.findById(decoded.sub);
 
     if (!user) {
-      return res.status(401).json({
-        success: false,
-        message: 'User account not found or removed.',
-        code: 'USER_NOT_FOUND',
-      });
+      return errorResponse(res, 401, 'User account not found or removed.', null, 'USER_NOT_FOUND');
     }
 
     if (user.isActive === false) {
-      return res.status(403).json({
-        success: false,
-        message: 'Account is disabled. Please contact support.',
-        code: 'ACCOUNT_DISABLED',
-      });
+      return errorResponse(res, 403, 'Account is disabled. Please contact support.', null, 'ACCOUNT_DISABLED');
     }
 
     // Verify token version (session invalidation)
     if (decoded.tokenVersion !== undefined && decoded.tokenVersion !== (user.tokenVersion || 0)) {
-      return res.status(401).json({
-        success: false,
-        message: 'Session has been revoked. Please sign in again.',
-        code: 'SESSION_REVOKED',
-      });
+      return errorResponse(res, 401, 'Session has been revoked. Please sign in again.', null, 'SESSION_REVOKED');
     }
 
     req.user = {
@@ -169,10 +133,6 @@ export const authMiddleware = async (req, res, next) => {
     next();
   } catch (error) {
     console.error('Authentication Error:', error);
-    return res.status(401).json({
-      success: false,
-      message: 'Authentication failed',
-      error: error.message,
-    });
+    return errorResponse(res, 401, 'Authentication failed', error.message);
   }
 };

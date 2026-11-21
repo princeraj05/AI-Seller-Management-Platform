@@ -16,6 +16,11 @@ export default defineConfig({
       '/api': {
         target: 'http://localhost:5000',
         changeOrigin: true,
+        configure: (proxy, _options) => {
+          proxy.on('error', (err, req, _res) => {
+            console.error(`[vite proxy error] ${req.method} ${req.url}:`, err.message);
+          });
+        },
       },
       '/uploads': {
         target: 'http://localhost:5000',

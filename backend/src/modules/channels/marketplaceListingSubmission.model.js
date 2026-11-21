@@ -137,9 +137,9 @@ const marketplaceListingSubmissionSchema = new mongoose.Schema(
   }
 );
 
-// Prevent duplicate listing submissions for the same seller, marketplace, SKU, and environment
+// Prevent duplicate listing submissions for the same seller, store, marketplace, SKU, and environment
 marketplaceListingSubmissionSchema.index(
-  { sellerId: 1, marketplaceId: 1, sellerSku: 1, environment: 1 },
+  { sellerId: 1, storeId: 1, marketplaceId: 1, sellerSku: 1, environment: 1 },
   { unique: true }
 );
 

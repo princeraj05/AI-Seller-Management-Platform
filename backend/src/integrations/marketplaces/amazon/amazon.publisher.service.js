@@ -14,7 +14,11 @@ import {
 import { config } from '../../../config/env.js';
 import { isProductionEnv } from '../../../config/storage.js';
 import { inMemoryProductsMap } from '../../../modules/products/product.service.js';
-import { isProductEligibleForPublishing } from '../../../modules/channels/channel.controller.js';
+import {
+  isProductEligibleForPublishing,
+  buildStoreQueryFilter,
+  matchStoreIdInMemory,
+} from '../../../modules/channels/channel.controller.js';
 
 // Re-export in-memory fallback map for test environments
 export { inMemorySubmissionsMap };
@@ -708,10 +712,8 @@ export const executeListingSubmission = async (arg1 = {}, arg2 = {}) => {
   const productQuery = {
     _id: submission.productId,
     sellerId: sellerId?.toString(),
+    ...buildStoreQueryFilter(storeId),
   };
-  if (storeId) {
-    productQuery.storeId = storeId.toString();
-  }
 
   try {
     masterProduct = await Product.findOne(productQuery);
@@ -754,19 +756,19 @@ export const executeListingSubmission = async (arg1 = {}, arg2 = {}) => {
     const prodStore = masterProduct.storeId ? String(masterProduct.storeId) : null;
     const reqStore = storeId ? String(storeId) : null;
 
-    if (prodStore && !reqStore) {
-      const storeErr = new Error('Store context required: Product belongs to a specific store context.');
-      storeErr.code = 'UNAUTHORIZED_ACCESS';
-      storeErr.status = 403;
-      throw storeErr;
-    }
-    if (!prodStore && reqStore) {
-      const storeErr = new Error('Store context mismatch: Product has no store association but request specifies a store context.');
-      storeErr.code = 'UNAUTHORIZED_ACCESS';
-      storeErr.status = 403;
-      throw storeErr;
-    }
-    if (prodStore && reqStore && prodStore !== reqStore) {
+    if (!matchStoreIdInMemory(prodStore, reqStore)) {
+      if (prodStore && !reqStore) {
+        const storeErr = new Error('Store context required: Product belongs to a specific store context.');
+        storeErr.code = 'UNAUTHORIZED_ACCESS';
+        storeErr.status = 403;
+        throw storeErr;
+      }
+      if (!prodStore && reqStore) {
+        const storeErr = new Error('Store context mismatch: Product has no store association but request specifies a store context.');
+        storeErr.code = 'UNAUTHORIZED_ACCESS';
+        storeErr.status = 403;
+        throw storeErr;
+      }
       const storeErr = new Error('Cross-store product access forbidden.');
       storeErr.code = 'UNAUTHORIZED_ACCESS';
       storeErr.status = 403;

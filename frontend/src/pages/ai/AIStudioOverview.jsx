@@ -641,10 +641,10 @@ export default function AIStudioOverview() {
       return;
     }
 
-    // 3. Verify AIJob linkage identifier (result_id)
-    const aiJobId = draftMetadata?.result_id;
+    // 3. Verify AIJob linkage identifier (job_id preferred, result_id fallback)
+    const aiJobId = draftMetadata?.job_id || draftMetadata?.aiJobId || draftMetadata?.result_id;
     if (!aiJobId) {
-      setListingError('Missing AI generation linkage identifier (result_id). Please regenerate the listing draft before approving.');
+      setListingError('Missing AI generation linkage identifier (job_id/result_id). Please regenerate the listing draft before approving.');
       return;
     }
 

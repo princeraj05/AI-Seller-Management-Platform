@@ -638,6 +638,66 @@ export const getAmazonListingSubmissionByIdApi = async (submissionId) => {
   }
 };
 
+/**
+ * Fetch marketplace listing statuses for a batch of product IDs.
+ * Automatically splits requests exceeding the backend limit of 100 IDs
+ * into sub-batches of <= 100 and merges the resulting status maps.
+ *
+ * @param {string[]|string} productIds - Array of product IDs or comma-separated string
+ * @returns {Promise<{ success: boolean, data: { statuses: Object }, statuses: Object }>}
+ */
+export const getMarketplaceListingStatusSummaryApi = async (productIds) => {
+  try {
+    let ids = [];
+    if (Array.isArray(productIds)) {
+      ids = productIds.map((id) => String(id).trim()).filter(Boolean);
+    } else if (typeof productIds === 'string') {
+      ids = productIds.split(',').map((id) => id.trim()).filter(Boolean);
+    }
+
+    if (ids.length === 0) {
+      return {
+        success: true,
+        data: { statuses: {} },
+        statuses: {},
+      };
+    }
+
+    // Backend enforces a strict maximum of 100 IDs per request.
+    const CHUNK_SIZE = 100;
+    const chunks = [];
+    for (let i = 0; i < ids.length; i += CHUNK_SIZE) {
+      chunks.push(ids.slice(i, i + CHUNK_SIZE));
+    }
+
+    const chunkPromises = chunks.map((chunk) =>
+      api.get('/channels/marketplace-status', {
+        params: { productIds: chunk.join(',') },
+      })
+    );
+
+    const responses = await Promise.all(chunkPromises);
+
+    const mergedStatuses = {};
+    for (const res of responses) {
+      const raw = res?.data;
+      const statusMap = raw?.data?.statuses || raw?.statuses || {};
+      Object.assign(mergedStatuses, statusMap);
+    }
+
+    return {
+      success: true,
+      data: { statuses: mergedStatuses },
+      statuses: mergedStatuses,
+    };
+  } catch (error) {
+    if (error.response && error.response.data) {
+      throw new Error(error.response.data.message || 'Failed to fetch marketplace statuses');
+    }
+    throw new Error(error.message || 'Network error fetching marketplace statuses');
+  }
+};
+
 
 
 

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import dns from 'dns';
 import { config } from './env.js';
+import { isProductionEnv } from './storage.js';
 import { User } from '../modules/users/user.model.js';
 
 // Configure public DNS servers (Google + Cloudflare) to prevent querySrv ETIMEOUT on campus/ISP networks
@@ -44,11 +45,24 @@ export const ensureDefaultSeller = async (env = process.env) => {
 
 let retryTimer = null;
 
+/**
+ * Returns connection options with autoIndex disabled in production.
+ * @param {boolean} [isProd=isProductionEnv()]
+ * @param {object} [overrides={}]
+ */
+export const getDbConnectionOptions = (isProd = isProductionEnv(), overrides = {}) => ({
+  serverSelectionTimeoutMS: 8000,
+  connectTimeoutMS: 10000,
+  autoIndex: !isProd,
+  ...overrides,
+});
+
 export const connectDB = async () => {
   try {
     const conn = await mongoose.connect(config.mongoUri, {
       serverSelectionTimeoutMS: 8000,
       connectTimeoutMS: 10000,
+      autoIndex: !isProductionEnv(),
     });
     console.log(`🍃 MongoDB Connected: ${conn.connection.host}`);
     if (retryTimer) {
@@ -77,6 +91,7 @@ export const connectDB = async () => {
           try {
             const conn = await mongoose.connect(config.mongoUri, {
               serverSelectionTimeoutMS: 5000,
+              autoIndex: !isProductionEnv(),
             });
             console.log(`🍃 MongoDB Reconnected successfully: ${conn.connection.host}`);
             clearInterval(retryTimer);
